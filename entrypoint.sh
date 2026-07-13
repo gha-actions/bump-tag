@@ -21,6 +21,8 @@ minor_string_token=${MINOR_STRING_TOKEN:-#minor}
 patch_string_token=${PATCH_STRING_TOKEN:-#patch}
 none_string_token=${NONE_STRING_TOKEN:-#none}
 branch_history=${BRANCH_HISTORY:-compare}
+release_create=${RELEASE_CREATE:-false}
+generate_release_notes=${GENERATE_RELEASE_NOTES:-true}
 # since https://github.blog/2022-04-12-git-security-vulnerability-announced/ runner uses?
 git config --global --add safe.directory /github/workspace
 
@@ -45,6 +47,8 @@ echo -e "\tMINOR_STRING_TOKEN: ${minor_string_token}"
 echo -e "\tPATCH_STRING_TOKEN: ${patch_string_token}"
 echo -e "\tNONE_STRING_TOKEN: ${none_string_token}"
 echo -e "\tBRANCH_HISTORY: ${branch_history}"
+echo -e "\tRELEASE_CREATE: ${release_create}"
+echo -e "\tGENERATE_RELEASE_NOTES: ${generate_release_notes}"
 
 # verbose, show everything
 if $verbose
@@ -54,6 +58,44 @@ fi
 
 setOutput() {
     echo "${1}=${2}" >> "${GITHUB_OUTPUT}"
+}
+
+# create a GitHub release for the freshly pushed tag when RELEASE_CREATE=true
+createRelease() {
+    if ! $release_create
+    then
+        return 0
+    fi
+
+    echo "EVENT: creating release for tag $new"
+    api_url=${GITHUB_API_URL:-https://api.github.com}
+    releases_url="${api_url}/repos/${GITHUB_REPOSITORY}/releases"
+
+    release_response=$(
+    curl -s -X POST "$releases_url" \
+    -H "Authorization: token $GITHUB_TOKEN" \
+    -H "Accept: application/vnd.github+json" \
+    -d @- << EOF
+{
+    "tag_name": "$new",
+    "name": "$new",
+    "target_commitish": "$commit",
+    "generate_release_notes": $generate_release_notes,
+    "prerelease": $pre_release
+}
+EOF
+)
+
+    release_id=$( echo "${release_response}" | jq .id )
+    echo "::debug::${release_response}"
+    if [ -n "$release_id" ] && [ "$release_id" != "null" ]
+    then
+        setOutput "release_id" "$release_id"
+        echo "Release created for ${new} (id: ${release_id})"
+    else
+        echo "::error::Release was not created properly."
+        exit 1
+    fi
 }
 
 current_branch=$(git rev-parse --abbrev-ref HEAD)
@@ -270,6 +312,7 @@ EOF
     echo "::debug::${git_refs_response}"
     if [ "${git_ref_posted}" = "refs/tags/${new}" ]
     then
+        createRelease
         exit 0
     else
         echo "::error::Tag was not created properly."
@@ -278,4 +321,5 @@ EOF
 else
     # use git cli to push
     git push -f origin "$new" || exit 1
+    createRelease
 fi
